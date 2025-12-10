@@ -1,0 +1,365 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: pipeline-stack
+Parameters:
+  ProjectName:
+    Type: String
+  Environment:
+    Type: String
+    
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+  USEast1: !Equals [!Ref "AWS::Region", us-east-1]
+  USEast1Region: !And [!Condition ProdAndDevAndDr, !Condition USEast1]
+
+Resources:
+  PipelineArtifactS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+    Condition: ProdAndDevAndDr
+  
+  PipelineArtifactS3BucketPolicy:
+    Type: "AWS::S3::BucketPolicy"
+    Properties:
+      Bucket: !Ref PipelineArtifactS3Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+        - Sid: AllowSSLRequestsOnly
+          Effect: Deny
+          Principal: "*"
+          Action: s3:*
+          Resource:
+          - !Join ['', [!GetAtt PipelineArtifactS3Bucket.Arn, '/*']]
+          - !GetAtt PipelineArtifactS3Bucket.Arn
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+    Condition: ProdAndDevAndDr
+
+  #S3_Bucket:
+  UniversalProjectFilesS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Condition: ProdAndDevAndDr
+    Properties:
+      BucketName: !Sub "lambda-deployment-files-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: "Enabled"
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  UniversalProjectFilesS3BucketPolicy:
+    Type: "AWS::S3::BucketPolicy"
+    Condition: ProdAndDevAndDr
+    Properties:
+      Bucket: !Ref UniversalProjectFilesS3Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+        -
+          Effect: "Allow"
+          Principal:
+            Service: "serverlessrepo.amazonaws.com"
+          Action: "s3:GetObject"
+          Resource: !Join ['', [!GetAtt UniversalProjectFilesS3Bucket.Arn, '/*']]
+          Condition:
+            StringEquals:
+              "aws:SourceAccount": !Sub "${AWS::AccountId}"
+        -
+          Effect: "Deny"
+          Principal: "*"
+          Action: "s3:*"
+          Resource:
+          - !Join ['', [!GetAtt UniversalProjectFilesS3Bucket.Arn, '/*']]
+          - !GetAtt UniversalProjectFilesS3Bucket.Arn
+          Condition:
+            Bool:
+              "aws:SecureTransport": "false"   
+  
+  #CodePipline IAM Roles:
+  CodepipelineServiceRole:
+    Type: AWS::IAM::Role
+    Condition: ProdAndDevAndDr
+    Properties:
+      RoleName: !Sub AWSCodePipelineServiceRole-${ProjectName}-${AWS::Region}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Path: "/service-role/"
+      Policies:
+      - PolicyName: !Sub AWSCodePipelineServiceRole-${ProjectName}-${AWS::Region}
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Action:
+            - iam:PassRole
+            Resource: "*"
+            Effect: Allow
+            Condition:
+              StringEqualsIfExists:
+                iam:PassedToService:
+                - cloudformation.amazonaws.com
+                - ec2.amazonaws.com
+                - ecs-tasks.amazonaws.com
+          - Action:
+            - codedeploy:CreateDeployment
+            - codedeploy:GetApplication
+            - codedeploy:GetApplicationRevision
+            - codedeploy:GetDeployment
+            - codedeploy:GetDeploymentConfig
+            - codedeploy:RegisterApplicationRevision
+            Resource: "*"
+            Effect: Allow
+          - Action:
+            - codestar-connections:UseConnection
+            Resource: "*"
+            Effect: Allow
+          - Action:
+            - ec2:*
+            - elasticloadbalancing:*
+            - autoscaling:*
+            - cloudwatch:*
+            - s3:*
+            - sns:*
+            - cloudformation:*
+            - ecs:*
+            Resource: "*"
+            Effect: Allow
+          - Action:
+            - cloudformation:CreateStack
+            - cloudformation:DeleteStack
+            - cloudformation:DescribeStacks
+            - cloudformation:UpdateStack
+            - cloudformation:CreateChangeSet
+            - cloudformation:DeleteChangeSet
+            - cloudformation:DescribeChangeSet
+            - cloudformation:ExecuteChangeSet
+            - cloudformation:SetStackPolicy
+            - cloudformation:ValidateTemplate
+            Resource: "*"
+            Effect: Allow
+          - Action:
+            - codebuild:BatchGetBuilds
+            - codebuild:StartBuild
+            - codebuild:BatchGetBuildBatches
+            - codebuild:StartBuildBatch
+            Resource: "*"
+            Effect: Allow
+          - Effect: Allow
+            Action:
+            - servicecatalog:ListProvisioningArtifacts
+            - servicecatalog:CreateProvisioningArtifact
+            - servicecatalog:DescribeProvisioningArtifact
+            - servicecatalog:DeleteProvisioningArtifact
+            - servicecatalog:UpdateProduct
+            Resource: "*"
+          - Effect: Allow
+            Action:
+            - cloudformation:ValidateTemplate
+            Resource: "*"
+          - Effect: Allow
+            Action:
+            - ecr:DescribeImages
+            Resource: "*"
+          - Effect: Allow
+            Action:
+            - states:DescribeExecution
+            - states:DescribeStateMachine
+            - states:StartExecution
+            Resource: "*"
+          - Effect: Allow
+            Action:
+            - appconfig:StartDeployment
+            - appconfig:StopDeployment
+            - appconfig:GetDeployment
+            Resource: "*"
+
+
+  #universalCodeBuild IAM Roles
+  UniversalCodeBuildServiceRole:
+    Type: AWS::IAM::Role
+    Condition: ProdAndDevAndDr
+    Properties:
+      RoleName: !Sub "codebuild-${ProjectName}-project-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      Path: "/service-role/"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSCloudFormationFullAccess
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser
+      Policies:
+        - PolicyName: !Sub "CodeBuildBasePolicy-${ProjectName}-project"
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+            - Effect: Allow
+              Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              Resource:
+              - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${ProjectName}-project
+              - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${ProjectName}-project:*
+            - Effect: Allow
+              Resource:
+              - !Sub arn:aws:s3:::codepipeline-${AWS::Region}-*
+              Action:
+              - s3:PutObject
+              - s3:GetObject
+              - s3:GetObjectVersion 
+              - s3:GetBucketAcl
+              - s3:GetBucketLocation
+            - Effect: Allow
+              Action:
+              - codebuild:CreateReportGroup
+              - codebuild:CreateReport
+              - codebuild:UpdateReport
+              - codebuild:BatchPutTestCases
+              - codebuild:BatchPutCodeCoverages
+              Resource:
+              - !Sub arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:report-group/codebuild-${ProjectName}-project-*
+        - PolicyName: lambda_limited_access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+            - Sid: VisualEditor1
+              Effect: Allow
+              Action:
+                - lambda:CreateFunction
+                - lambda:UpdateFunctionCode
+                - lambda:InvokeFunction
+                - lambda:ListTags
+                - lambda:GetFunction
+                - lambda:DeleteFunction
+                - lambda:TagResource
+                - lambda:AddPermission
+                - lambda:RemovePermission
+                - lambda:UpdateFunctionEventInvokeConfig
+              Resource: "*"
+        - PolicyName: s3_limited_access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+            - Sid: VisualEditor2
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+                - s3:ListBucket
+              Resource: "*"
+        - PolicyName: iam_limited_access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+            - Sid: VisualEditor3
+              Effect: Allow
+              Action:
+                - iam:CreatePolicy
+                - iam:GetRole
+                - iam:PassRole
+                - iam:GetPolicy
+                - iam:DeleteRolePolicy
+                - iam:CreateRole
+                - iam:AttachRolePolicy
+                - iam:PutRolePolicy
+                - iam:DetachRolePolicy
+                - iam:ListPolicyVersions
+                - iam:DeleteRole
+              Resource: "*"
+  
+  #universalBuildProjects:
+  UniversalCodeBuildProject:
+    Type: "AWS::CodeBuild::Project"
+    Condition: ProdAndDevAndDr
+    Properties:
+      Name: !Sub "${ProjectName}-project"
+      Description: !Sub "${ProjectName}-project"
+      Source:
+        BuildSpec: "buildspec.yml"
+        InsecureSsl: false
+        Type: "CODEPIPELINE"
+      Artifacts:
+        EncryptionDisabled: false
+        Name: !Sub "${ProjectName}-project"
+        Packaging: "NONE"
+        Type: "CODEPIPELINE"
+      Cache:
+        Type: "NO_CACHE"
+      Environment:
+        ComputeType: "BUILD_GENERAL1_SMALL"
+        EnvironmentVariables:
+        - Name: "AWS_ACCOUNT_ID"
+          Type: "PLAINTEXT"
+          Value: !Sub "${AWS::AccountId}"
+        - Name: "S3_BUCKET_BUILD"
+          Type: "PLAINTEXT"
+          Value: !Ref UniversalProjectFilesS3Bucket
+        Image: "aws/codebuild/standard:6.0"
+        ImagePullCredentialsType: "CODEBUILD"
+        PrivilegedMode: false
+        Type: "LINUX_CONTAINER"
+      ServiceRole: !GetAtt UniversalCodeBuildServiceRole.Arn
+      TimeoutInMinutes: 60
+      QueuedTimeoutInMinutes: 480
+      EncryptionKey: !Sub "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:alias/aws/s3"
+      BadgeEnabled: false
+      LogsConfig:
+        CloudWatchLogs:
+          Status: "ENABLED"
+        S3Logs:
+          Status: "DISABLED"
+          EncryptionDisabled: false
+      Visibility: "PRIVATE"
+
+Outputs:
+  CodepipelineServiceRole:
+    Value: !GetAtt CodepipelineServiceRole.Arn
+    Export:
+      Name: !Sub "${ProjectName}-CodepipelineServiceRole"
+    Condition: ProdAndDevAndDr
+  UniversalCodeBuildProjectArn:
+    Value: !GetAtt UniversalCodeBuildProject.Arn
+    Export:
+      Name: !Sub "${ProjectName}-CodeBuildProjectArn"
+    Condition: ProdAndDevAndDr

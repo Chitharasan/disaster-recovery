@@ -1,0 +1,45 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: pipeline-stack
+Parameters:
+  ProjectName:
+    Type: String
+  Environment:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  LambdaDeadLetterSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-lambda-${Environment}-deadletter"
+      # Subscription:
+      #   - Endpoint: praveen.t@knackforge.com
+      #     Protocol: "email"
+  
+  LambdaFailedSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-lambda-${Environment}-failed"
+      # Subscription:
+      #   - Endpoint: fouzankhan.m@knackforge.com
+      #     Protocol: "email"
+      #   - Endpoint: praveen.t@knackforge.com
+      #     Protocol: "email"
+
+  UniverdsalNotificationsSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-${Environment}-notifications"
+      # Subscription:
+      #   - Endpoint: fouzankhan.m@knackforge.com
+      #     Protocol: "email"
+      #   - Endpoint: periyasamy@knackforge.com
+      #     Protocol: "email"
+      #   - Endpoint: praveen.t@knackforge.com
+      #     Protocol: "email"

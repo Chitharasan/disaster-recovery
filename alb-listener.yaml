@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: alb-listener-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  TargetGroupStage:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${ProjectName}-api-${Environment}-tg
+      Port: 80
+      Protocol: HTTP
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      TargetType: ip
+      HealthCheckIntervalSeconds: 30
+      HealthCheckPath: /healthy
+      HealthCheckProtocol: HTTP
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 2
+      TargetGroupAttributes: 
+      - Key: deregistration_delay.timeout_seconds
+        Value: 30
+    Condition: StageEnv
+
+  HTTPSListenerRule1:
+    Type: "AWS::ElasticLoadBalancingV2::ListenerRule"
+    Properties:
+      Priority: "2"
+      ListenerArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-httpslistener-arn"
+      Conditions: 
+      - Field: "host-header"
+        Values: 
+        - !Sub "${Environment}-api.universal.neptunenavigate.com"
+      Actions: 
+      - Type: "forward"
+        TargetGroupArn: !Ref TargetGroupStage
+        Order: 1
+        ForwardConfig: 
+          TargetGroups: 
+          - TargetGroupArn: !Ref TargetGroupStage
+            Weight: 1
+    Condition: StageEnv
+  
+Outputs:
+  TargetGroupStage:
+    Value: !Ref TargetGroupStage
+    Export:
+      Name: !Sub ${ProjectName}-tg-${Environment}
+    Condition: StageEnv

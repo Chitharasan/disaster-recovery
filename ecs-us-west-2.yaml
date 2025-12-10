@@ -1,0 +1,35 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ecs-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  UniversalBackGroundJobsECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub "${ProjectName}-background-jobs-${Environment}"
+      CapacityProviders:
+      - FARGATE
+      - FARGATE_SPOT
+      ClusterSettings:
+      - Name: containerInsights
+        Value: enabled
+      Tags:
+      - Key: Environment
+        Value: !Sub ${Environment}
+
+Outputs:
+  UniversalBackGroundJobsECSCluster:
+    Value: !Ref UniversalBackGroundJobsECSCluster
+    Export:
+      Name: !Sub "${ProjectName}-background-jobs-${Environment}-ecscluster"

@@ -1,0 +1,216 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: pipeline-ui-stack
+Parameters:
+  ProjectName:
+    Type: String
+  Environment:
+    Type: String
+  CodeStarConnectionID:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  #CodeBuild IAM Roles
+  UICodeBuildServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub codebuild-${ProjectName}-ui-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      Path: "/service-role/"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser
+      Policies:
+      - PolicyName: !Sub CodeBuildBasePolicy-${ProjectName}-ui-${Environment}
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Resource:
+            - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${ProjectName}-ui-${Environment}
+            - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${ProjectName}-ui-${Environment}:*
+            Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+          - Effect: Allow
+            Resource:
+            - !Sub arn:aws:s3:::codepipeline-${AWS::Region}-*
+            Action:
+            - s3:PutObject
+            - s3:GetObject
+            - s3:GetObjectVersion
+            - s3:GetBucketAcl
+            - s3:GetBucketLocation
+          - Effect: Allow
+            Action:
+            - codebuild:CreateReportGroup
+            - codebuild:CreateReport
+            - codebuild:UpdateReport
+            - codebuild:BatchPutTestCases
+            - codebuild:BatchPutCodeCoverages
+            Resource:
+            - !Sub arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:report-group/${ProjectName}-ui-${Environment}-*
+      - PolicyName: lambda_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: "*"
+      - PolicyName: s3_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource:
+            - !Sub "arn:aws:s3:::${Environment}.${ProjectName}ui-${AWS::Region}-${AWS::AccountId}/*"
+            - !Sub "arn:aws:s3:::${Environment}.${ProjectName}ui-${AWS::Region}-${AWS::AccountId}*"
+      - PolicyName: cloudFront_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - cloudfront:ListInvalidations
+            - cloudfront:GetInvalidation
+            - cloudfront:CreateInvalidation
+            Resource: "*"
+      - PolicyName: ssm_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - ssm:GetParameters
+            Resource: "*"
+            
+
+  #BuildProjects:
+  UICodeBuildProject:
+    Type: "AWS::CodeBuild::Project"
+    Properties:
+      Name: !Sub "${ProjectName}-ui-${Environment}"
+      Description: !Sub "${ProjectName}-ui-${Environment}"
+      Source:
+        BuildSpec: "buildspec.yml"
+        InsecureSsl: false
+        Type: "CODEPIPELINE"
+      Artifacts:
+        EncryptionDisabled: false
+        Name: !Sub "${ProjectName}-ui-${Environment}"
+        Packaging: "NONE"
+        Type: "CODEPIPELINE"
+      Cache:
+        Type: "NO_CACHE"
+      Environment:
+        ComputeType: "BUILD_GENERAL1_MEDIUM"
+        EnvironmentVariables:
+        - Name: "ENV"
+          Type: "PLAINTEXT"
+          Value: !If [ProdAndDr, dev, !Sub "${Environment}"]
+        - Name: "S3_BUCKET"
+          Type: "PLAINTEXT"
+          Value: !Sub "${Environment}.${ProjectName}ui-${AWS::Region}-${AWS::AccountId}"
+        - Name: "CLOUDFRONT_ID"
+          Type: "PLAINTEXT"
+          Value: !ImportValue 
+            Fn::Sub: "UICloudfrontID-${Environment}"
+        Image: "aws/codebuild/standard:5.0"
+        ImagePullCredentialsType: "CODEBUILD"
+        PrivilegedMode: true
+        Type: "LINUX_CONTAINER"
+      ServiceRole: !GetAtt UICodeBuildServiceRole.Arn
+      TimeoutInMinutes: 60
+      QueuedTimeoutInMinutes: 480
+      EncryptionKey: !Sub "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:alias/aws/s3"
+      BadgeEnabled: false
+      LogsConfig:
+        CloudWatchLogs:
+          Status: "ENABLED"
+        S3Logs:
+          Status: "DISABLED"
+          EncryptionDisabled: false
+      Visibility: "PRIVATE"
+      Tags:
+      - Key: Account
+        Value: Navigate
+      - Key: Project
+        Value: universal
+      - Key: project1
+        Value: UI
+      - Key: Environment
+        Value: !Sub "${Environment}"
+      
+  #CodePipelines:
+  UICodePipelinePipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-ui-${Environment}"
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore:
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      -
+        Name: "Source"
+        Actions:
+        -
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            BranchName: !If [ProdAndDr, release/dev, !Sub "release/${Environment}"]
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            FullRepositoryId: "neptunekf/universalui"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts:
+          -
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      -
+        Name: "Build"
+        Actions:
+        -
+          Name: "Build"
+          ActionTypeId:
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration:
+            ProjectName: !Ref UICodeBuildProject
+          InputArtifacts:
+          -
+            Name: "SourceArtifact"
+          OutputArtifacts:
+          -
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      Tags:
+      - Key: Account
+        Value: Navigate
+      - Key: Project
+        Value: universal
+      - Key: Environment
+        Value: !Sub "${Environment}"

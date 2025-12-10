@@ -1,0 +1,362 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: vpc-stack
+
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+  VpcCIDR:
+   Description: VPC CIDR Value
+   Type: String
+
+  PublicSubnet1CIDR:
+    Description: PublicSubnet1 CIDR Value
+    Type: String
+
+  PublicSubnet2CIDR:
+    Description: PublicSubnet2 CIDR Value
+    Type: String
+
+  PublicSubnet3CIDR:
+    Description: PublicSubnet3 CIDR Value
+    Type: String
+  
+  PublicSubnet4CIDR:
+    Description: PublicSubnet4 CIDR Value
+    Type: String
+
+  PrivateSubnet1CIDR:
+    Description: PrivateSubnet1 CIDR Value
+    Type: String
+
+  PrivateSubnet2CIDR:
+    Description: PrivateSubnet2 CIDR Value
+    Type: String
+
+  PrivateSubnet3CIDR:
+    Description: PrivateSubnet3 CIDR Value
+    Type: String
+  
+  PrivateSubnet4CIDR:
+    Description: PrivateSubnet4 CIDR Value
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+#VPC_Creation:
+  VPC:
+    Type: AWS::EC2::VPC
+    Condition: ProdAndDevAndDr
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-vpc
+        
+  #RouteTableCreation
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-public-rt
+    DependsOn: InternetGateway
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-private-rt
+
+  #Public table route config & internet gateway attachment
+  PublicRoute:
+    Type: AWS::EC2::Route
+    Condition: ProdAndDevAndDr
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref PublicRouteTable
+
+  #Private table route config & Natgateway attachment
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Condition: ProdAndDevAndDr   
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+      RouteTableId: !Ref PrivateRouteTable
+
+  #SubnetCreation:
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet1CIDR
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-public-1a
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet2CIDR
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-public-1b
+
+  PublicSubnet3:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet3CIDR
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [ 2, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-public-1c
+
+  PublicSubnet4:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr   
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet4CIDR
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [ 3, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-public-1d
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet1CIDR
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-private-1a
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet2CIDR
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-private-1b
+
+  PrivateSubnet3:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet3CIDR
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [ 2, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-private-1c
+
+  PrivateSubnet4:
+    Type: AWS::EC2::Subnet
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet4CIDR
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [ 3, !GetAZs '' ]
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-private-1d
+
+  #SubnetsAssociation:
+  PublicSubentAssociation1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet1
+
+  PublicSubentAssociation2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet2
+
+  PublicSubentAssociation3:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet3
+
+  PublicSubentAssociation4:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet4
+
+  PrivateSubentAssociation1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet1
+
+  PrivateSubentAssociation2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet2
+
+  PrivateSubentAssociation3:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet3
+
+  PrivateSubentAssociation4:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: ProdAndDevAndDr
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet4
+
+  #InternetGateway Creation:
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: ProdAndDevAndDr
+    Properties:
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-igw
+
+  #Attaching VPC to InternetGateWay:
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: ProdAndDevAndDr
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  #Elastic IP Creation:
+  NatGatewayEIP:
+    Type: AWS::EC2::EIP
+    Condition: ProdAndDevAndDr   
+    Properties:
+      Domain: vpc
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-ngw-eip
+      - Key: Project
+        Value: universal
+
+  #NatgatewayCreation:
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: ProdAndDevAndDr
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+      - Key: Name
+        Value: !Sub ${ProjectName}-ngw
+      - Key: Project
+        Value: universal
+
+Outputs:
+  VPC:
+    Value: !Ref VPC
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-vpc-id"
+  PublicSubnets:
+    Description: A list of the public subnets
+    Value: !Join [ ",", [ !Ref PublicSubnet1, !Ref PublicSubnet2, !Ref PublicSubnet3, !Ref PublicSubnet4 ]]
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-publicsubnets"
+  PrivateSubnets:
+    Description: A list of the private subnets
+    Value: !Join [ ",", [ !Ref PrivateSubnet1, !Ref PrivateSubnet2, !Ref PrivateSubnet3, !Ref PrivateSubnet4 ]]
+    Condition: ProdAndDevAndDr
+    Export:
+       Name: !Sub "${ProjectName}-privatesubnets"
+  NatGatewayEIP:
+    Value: !Ref NatGatewayEIP
+    Condition: ProdAndDevAndDr   
+    Export:
+      Name: !Sub ${ProjectName}-ngw-eip
+  PublicSubnet1:
+    Value: !Ref PublicSubnet1
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-publicsubnet1"
+  PublicSubnet2:
+    Value: !Ref PublicSubnet2
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-PublicSubnet2"
+  PublicSubnet3:
+    Value: !Ref PublicSubnet3
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-PublicSubnet3"
+  PublicSubnet4:
+    Value: !Ref PublicSubnet4
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-PublicSubnet4"
+  PrivateSubnet1:
+    Value: !Ref PrivateSubnet1
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-privatesubnet1"
+  PrivateSubnet2:
+    Value: !Ref PrivateSubnet2
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-privatesubnet2"
+  PrivateSubnet3:
+    Value: !Ref PrivateSubnet3
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-privatesubnet3"
+  PrivateSubnet4:
+    Value: !Ref PrivateSubnet4
+    Condition: ProdAndDevAndDr
+    Export:
+      Name: !Sub "${ProjectName}-privatesubnet4"

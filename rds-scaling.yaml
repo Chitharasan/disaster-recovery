@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Lambda Function to Lambda rds scaling based on production peek hours
+
+Resources:
+    UniversalRDSScaling:
+        Type: AWS::Lambda::Function
+        Properties:
+            Handler: index.handler
+            Role: !GetAtt LambdaExecutionRole.Arn
+            FunctionName: "universal-RDS-Scaling"
+            Runtime: nodejs18.x
+            MemorySize: 128
+            Timeout: 60
+            Code:
+                ZipFile: |
+                    const { RDSClient, CreateDBInstanceCommand, DeleteDBInstanceCommand } = require("@aws-sdk/client-rds");
+
+                    exports.handler = async (event, context) => {
+                        const client = new RDSClient();
+
+                        const createInstances = async () => {
+                            const instanceIdentifiers = ["universal-prod-production-hours-instance", "universal-prod-peak-hours-instance-1", "universal-prod-peak-hours-instance-2"];
+                            const instanceClass = "db.r5.xlarge";
+                            const clusterIdentifier = "universal-prod";
+
+                            const createConfig = (instanceIdentifier) => {
+                                return {
+                                    DBInstanceIdentifier: instanceIdentifier,
+                                    DBInstanceClass: instanceClass,
+                                    Engine: "aurora-mysql",
+                                    DBParameterGroupName: "universal-instance-aurora-mysql8-0-pg",
+                                    AutoMinorVersionUpgrade: true,
+                                    PubliclyAccessible: false,
+                                    DBClusterIdentifier: clusterIdentifier,
+                                    EnablePerformanceInsights: true,
+                                };
+                            }
+
+                            try {
+                                for (const instanceIdentifier of instanceIdentifiers) {
+                                    const createInput = createConfig(instanceIdentifier);
+                                    const createCommand = new CreateDBInstanceCommand(createInput);
+                                    
+                                    console.log(`Creating ${instanceIdentifier} -> started`, event);
+                                    const createResponse = await client.send(createCommand);
+                                    console.log(`Creating ${instanceIdentifier} -> successfully`, createResponse);
+                                }
+                            } catch(error) {
+                                console.log(`Creating ${JSON.stringify(instanceIdentifiers)} -> failed`, error);
+                            }
+                        }
+
+                        const deleteInstances = async (instanceIdentifiers) => {
+                            try {
+                                for (const instanceIdentifier of instanceIdentifiers) {
+                                    const deleteInput = { DBInstanceIdentifier: instanceIdentifier, SkipFinalSnapshot: true };
+                                    const deleteCommand = new DeleteDBInstanceCommand(deleteInput);
+
+                                    console.log(`Deleting ${instanceIdentifier} -> started`, event);
+                                    const deleteResponse = await client.send(deleteCommand);
+                                    console.log(`Deleting ${instanceIdentifier} -> successfully`, deleteResponse);
+                                }
+                            } catch(error) {
+                                console.log(`Deleting ${JSON.stringify(instanceIdentifiers)} -> failed`, error);
+                            }
+                        }
+
+                        const eventTime = new Date(event.time);
+                        const eventHour = eventTime.getUTCHours();
+
+                        // Daylight saving time UTC +1 13PM - 22PM
+                        // production hours UTC +0 12PM - 21PM
+                        try {
+                            if (eventHour === 13) { // CST timezone 7-am                  
+                                await createInstances();
+                            } else if (eventHour === 16) { // CST timezone 10-am
+                                await deleteInstances(["universal-prod-peak-hours-instance-1", "universal-prod-peak-hours-instance-2"]);
+                            } else if (eventHour === 21) { // CST timezone 3-pm
+                                await deleteInstances(["universal-prod-production-hours-instance"]);
+                            } else {
+                                console.log(`No action required for UTC hour ${eventHour}`);
+                            }
+                        } catch(error) {
+                            console.error("Error:", error);
+                        }
+                    }
+    LambdaExecutionRole:
+        Type: AWS::IAM::Role
+        Properties:
+            RoleName: lambda-execution-role-for-rds-scaling
+            AssumeRolePolicyDocument:
+                Version: "2012-10-17"
+                Statement:
+                    - Effect: Allow
+                      Principal:
+                          Service:
+                              - lambda.amazonaws.com
+                      Action:
+                          - sts:AssumeRole
+            Policies:
+                - PolicyName: RdsDescribeAndCopySnapshotPolicy
+                  PolicyDocument:
+                      Version: "2012-10-17"
+                      Statement:
+                          - Effect: Allow
+                            Action:
+                                - rds:CreateDBCluster
+                                - rds:CreateDBInstance
+                                - rds:DeleteDBCluster
+                                - rds:DeleteDBInstance
+                                - rds:AddTagsToResource
+                            Resource: "*"
+            ManagedPolicyArns:
+                - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+                - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+    ScheduledRule:
+        Type: AWS::Events::Rule
+        Properties:
+            Description: "ScheduledRule"
+            ScheduleExpression: "cron(10 13,16,21 ? * MON-FRI *)"
+            State: "ENABLED"
+            Targets:
+                - Arn: !GetAtt UniversalRDSScaling.Arn
+                  Id: "UniversalRDSScalingRule"
+    PermissionForEventsToInvokeLambda:
+        Type: AWS::Lambda::Permission
+        Properties:
+            FunctionName: !Ref UniversalRDSScaling
+            Action: "lambda:InvokeFunction"
+            Principal: "events.amazonaws.com"
+            SourceArn: !GetAtt ScheduledRule.Arn
+                
+Outputs:
+    UniversalRDSScalingArn:
+        Value: !GetAtt UniversalRDSScaling.Arn

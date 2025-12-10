@@ -1,0 +1,82 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ecs-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  #IAM_Roles:
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: ProdAndDevAndDr
+    Properties:
+      RoleName: !Sub "${ProjectName}-ecs-task-execution-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: ecs-tasks.amazonaws.com
+          Action: sts:AssumeRole
+      Path: "/"
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  UniversalECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub "${ProjectName}-api-${Environment}"
+      CapacityProviders:
+      - FARGATE
+      - FARGATE_SPOT
+      ClusterSettings:
+      - Name: containerInsights
+        Value: enabled
+      Tags:
+      - !If 
+        - ProdEnv
+        - Key: "site24monitoring"
+          Value: true
+        - !Ref "AWS::NoValue"
+      - Key: "Account"
+        Value: "Navigate"
+      - Key: "Project"
+        Value: "Universal"
+  
+  UniversalBackGroundJobsECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub "${ProjectName}-background-jobs-${Environment}"
+      CapacityProviders:
+      - FARGATE
+      - FARGATE_SPOT
+      ClusterSettings:
+      - Name: containerInsights
+        Value: enabled
+      Tags:
+      - Key: Environment
+        Value: !Sub ${Environment}
+
+Outputs:
+  UniversalECSCluster:
+    Value: !Ref UniversalECSCluster
+    Export:
+      Name: !Sub "${ProjectName}-api-${Environment}-ecscluster"
+  UniversalBackGroundJobsECSCluster:
+    Value: !Ref UniversalBackGroundJobsECSCluster
+    Export:
+      Name: !Sub "${ProjectName}-background-jobs-${Environment}-ecscluster"
+  ECSTaskExecutionRole:
+    Value: !Ref ECSTaskExecutionRole
+    Export:
+      Name: !Sub "${ProjectName}-ecstaskexecution-role"
+    Condition: ProdAndDevAndDr

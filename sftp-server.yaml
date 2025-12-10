@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: sftp-server-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+ 
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  EC2InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-sftp-server-${Environment}"
+      Description: "Allows EC2 Instance to call AWS services on your behalf."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: ec2.amazonaws.com
+          Action: sts:AssumeRole
+      MaxSessionDuration: 3600
+      Path: "/"
+      ManagedPolicyArns: 
+       - "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+      - PolicyName: s3_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: VisualEditor1
+            Effect: Allow
+            Action:
+            - s3:ListBucket
+            - s3:GetBucketAcl
+            - s3:GetObject
+            - s3:PutObject
+            - s3:PutObjectAcl
+            Resource:
+            - !Sub arn:aws:s3:::${ProjectName}-etl-${Environment}-${AWS::Region}
+            - !Sub arn:aws:s3:::${ProjectName}-etl2-${Environment}-${AWS::Region}-${AWS::AccountId}
+            - !Sub arn:aws:s3:::${ProjectName}-etl-${Environment}-${AWS::Region}/uploads/*
+            - !Sub arn:aws:s3:::${ProjectName}-etl2-${Environment}-${AWS::Region}-${AWS::AccountId}/uploads/*
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${ProjectName}-sftp-server-${Environment}"
+      Path: "/"
+      Roles: 
+      - !Ref EC2InstanceRole
+
+  EC2SecurityGroup:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-sftp-server-${Environment}-sg"
+      GroupName: !Sub "${ProjectName}-sftp-server-${Environment}-sg"
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 22
+        ToPort: 22
+        CidrIp: "0.0.0.0/0"
+      Tags:
+      - Key: Name
+        Value: !Sub "${ProjectName}-sftp-server-${Environment}-sg"

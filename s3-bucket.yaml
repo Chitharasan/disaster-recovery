@@ -1,0 +1,69 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: cloudfront-ui-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+ 
+Resources:
+  EtlFilesS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-etl-file-${AWS::Region}"
+      VersioningConfiguration:
+        Status: "Enabled"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  
+  EtlFilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref EtlFilesS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Id: PolicyForCloudFrontPrivateContent
+        Statement:
+        - Sid: AllowSSLRequestsOnly
+          Effect: Deny
+          Principal: "*"
+          Action: s3:*
+          Resource:
+          - !Join ['', [!GetAtt EtlFilesS3Bucket.Arn, '/*']]
+          - !GetAtt EtlFilesS3Bucket.Arn
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+  
+  #Custom_resource_lambda_fuction_has_to_be_added_manually&lambda_function_name_should_be_same_in_all_account
+  EtlFilesS3BucketDeletion:
+    Type: Custom::EtlFilesS3BucketDeletion
+    Properties:
+      bucket_name: !Ref EtlFilesS3Bucket
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:S3bucketDelete"
+  
+Outputs:
+  EtlFilesBucketName:
+    Value: !GetAtt EtlFilesS3Bucket.Arn
+    Export:
+      Name: !Sub "${Environment}-etl-files-bucket-Arn"

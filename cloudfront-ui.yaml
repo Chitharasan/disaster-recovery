@@ -1,0 +1,375 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: cloudfront-ui-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+  SSLCertificateID:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+ 
+Resources:
+  UIS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !Sub "${Environment}.${ProjectName}ui-${AWS::Region}-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      
+  AssestsS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !Sub "${Environment}.assets.${ProjectName}-${AWS::Region}-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration: 
+        LambdaConfigurations: 
+        - Event: "s3:ObjectCreated:*"
+          Filter: 
+            S3Key:
+              Rules: 
+              - Name: "Prefix"
+                Value: "uploads/ctc/"
+          Function: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-s3-scorm-package-handler-${Environment}"
+        - Event: "s3:ObjectCreated:*"
+          Filter: 
+            S3Key:
+              Rules: 
+              - Name: "Prefix"
+                Value: "uploads/scorm/"
+          Function: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-s3-scorm-package-handler-${Environment}"
+        - Event: "s3:ObjectCreated:*"
+          Filter: 
+            S3Key:
+              Rules: 
+              - Name: "Prefix"
+                Value: "uploads/location/"
+          Function: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-s3-image-thumbnail-api-${Environment}"
+        - Event: "s3:ObjectCreated:*"
+          Filter: 
+            S3Key:
+              Rules: 
+              - Name: "Prefix"
+                Value: "uploads/org/"
+          Function: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-s3-image-thumbnail-api-${Environment}"
+        - Event: "s3:ObjectCreated:*"
+          Filter: 
+            S3Key:
+              Rules: 
+              - Name: "Prefix"
+                Value: "uploads/module/"
+          Function: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-s3-image-thumbnail-api-${Environment}"
+      
+  
+  UICloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub "${Environment} UI"
+        Aliases:
+          - !If [ ProdEnv, !Sub "${ProjectName}.neptunenavigate.com", !Sub "${Environment}.${ProjectName}.neptunenavigate.com" ]
+        Origins:
+        - DomainName: !GetAtt UIS3Bucket.DomainName
+          Id: !GetAtt UIS3Bucket.DomainName
+          S3OriginConfig:
+            OriginAccessIdentity: ''
+          OriginAccessControlId: !GetAtt UIOAC.Id
+        - DomainName: !GetAtt AssestsS3Bucket.DomainName
+          Id: !GetAtt AssestsS3Bucket.DomainName
+          S3OriginConfig:
+            OriginAccessIdentity: ''
+          OriginAccessControlId: !GetAtt AssestsOAC.Id
+        - DomainName: !If [ ProdEnv, !Sub "api.${ProjectName}.neptunenavigate.com", !Sub "${Environment}-api.${ProjectName}.neptunenavigate.com" ]
+          Id: !If [ ProdEnv, !Sub "api.${ProjectName}.neptunenavigate.com", !Sub "${Environment}-api.${ProjectName}.neptunenavigate.com" ]
+          OriginPath: ""
+          OriginShield:
+            Enabled: false
+          CustomOriginConfig:
+            HTTPPort: 80
+            HTTPSPort: 443
+            OriginKeepaliveTimeout: 5
+            OriginProtocolPolicy: "https-only"
+            OriginReadTimeout: 30
+            OriginSSLProtocols:
+            - "TLSv1.2"
+        DefaultCacheBehavior: 
+          AllowedMethods: 
+          - "HEAD"
+          - "GET"
+          CachedMethods: 
+          - "HEAD"
+          - "GET"
+          Compress: true
+          CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+          ResponseHeadersPolicyId: !GetAtt universalResponseHeadersPolicy.Id
+          SmoothStreaming: false
+          TargetOriginId: !GetAtt UIS3Bucket.DomainName
+          ViewerProtocolPolicy: "redirect-to-https"
+        CacheBehaviors: 
+        - 
+          AllowedMethods: 
+          - "HEAD"
+          - "GET"
+          - "OPTIONS"
+          Compress: true
+          CachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6"
+          PathPattern: "uploads/*"
+          ResponseHeadersPolicyId: "60669652-455b-4ae9-85a4-c4c02393f86c"
+          SmoothStreaming: false
+          TargetOriginId: !GetAtt AssestsS3Bucket.DomainName
+          ViewerProtocolPolicy: "redirect-to-https"
+        - 
+          AllowedMethods: 
+          - "HEAD"
+          - "GET"
+          - "OPTIONS"
+          Compress: true
+          CachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6"
+          PathPattern: "/canvas-lti/link/*"
+          ResponseHeadersPolicyId: "60669652-455b-4ae9-85a4-c4c02393f86c"
+          SmoothStreaming: false
+          TargetOriginId: !If [ ProdEnv, !Sub "api.${ProjectName}.neptunenavigate.com", !Sub "${Environment}-api.${ProjectName}.neptunenavigate.com" ]
+          ViewerProtocolPolicy: "redirect-to-https"
+        CustomErrorResponses:
+        -
+          ErrorCode: 403
+          ResponsePagePath: "/"
+          ResponseCode: 200
+          ErrorCachingMinTTL: 300
+        -
+          ErrorCode: 404
+          ResponsePagePath: "/"
+          ResponseCode: 200
+          ErrorCachingMinTTL: 300
+        DefaultRootObject: "index.html"
+        PriceClass: PriceClass_All
+        Enabled: true
+        ViewerCertificate:
+          AcmCertificateArn: !Sub "arn:aws:acm:us-east-1:${AWS::AccountId}:certificate/${SSLCertificateID}"
+          MinimumProtocolVersion: TLSv1.2_2021
+          SslSupportMethod: sni-only
+        Restrictions:
+          GeoRestriction:
+            RestrictionType: "none"
+        HttpVersion: "http2"
+        IPV6Enabled: true
+  
+  UIOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !GetAtt UIS3Bucket.DomainName
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  
+  AssestsOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !GetAtt AssestsS3Bucket.DomainName
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  
+  UIOACBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref UIS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Id: PolicyForCloudFrontPrivateContent
+        Statement:
+        - Sid: AllowCloudFrontServicePrincipal
+          Effect: Allow
+          Principal:
+            Service: cloudfront.amazonaws.com
+          Action: s3:GetObject
+          Resource: !Join ['', [!GetAtt UIS3Bucket.Arn, '/*']]
+          Condition:
+            StringEquals:
+               AWS:SourceArn: !Join ['', ['arn:aws:cloudfront::', !Ref 'AWS::AccountId' ,':distribution/' , !GetAtt UICloudFrontDistribution.Id]]
+        - Sid: CrossAccountAccess
+          Effect: Allow
+          Principal:
+            AWS: arn:aws:iam::605134469922:root
+          Action:
+          - "s3:GetObject"
+          - "s3:PutObject"
+          - "s3:PutObjectAcl"
+          - "s3:ReplicateDelete"
+          - "s3:ReplicateObject"
+          - "s3:GetObjectAcl"
+          - "s3:AbortMultipartUpload"
+          Resource: 
+          - !Join ['', [!GetAtt UIS3Bucket.Arn, '/*']]
+          - !GetAtt UIS3Bucket.Arn
+        - Sid: AllowSSLRequestsOnly
+          Effect: Deny
+          Principal: "*"
+          Action: s3:*
+          Resource:
+          - !Join ['', [!GetAtt UIS3Bucket.Arn, '/*']]
+          - !GetAtt UIS3Bucket.Arn
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+    DependsOn: UIOAC
+  
+  AssestsS3BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AssestsS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Id: PolicyForCloudFrontPrivateContent
+        Statement:
+        - Sid: AllowCloudFrontServicePrincipal
+          Effect: Allow
+          Principal:
+            Service: cloudfront.amazonaws.com
+          Action: s3:GetObject
+          Resource: !Join ['', [!GetAtt AssestsS3Bucket.Arn, '/*']]
+          Condition:
+            StringEquals:
+               AWS:SourceArn: !Join ['', ['arn:aws:cloudfront::', !Ref 'AWS::AccountId' ,':distribution/' , !GetAtt UICloudFrontDistribution.Id]]
+        - Sid: CrossAccountAccess
+          Effect: Allow
+          Principal:
+            AWS: arn:aws:iam::605134469922:root
+          Action:
+          - "s3:GetObject"
+          - "s3:PutObject"
+          - "s3:PutObjectAcl"
+          - "s3:ReplicateDelete"
+          - "s3:ReplicateObject"
+          - "s3:GetObjectAcl"
+          - "s3:AbortMultipartUpload"
+          Resource: 
+          - !Join ['', [!GetAtt AssestsS3Bucket.Arn, '/*']]
+          - !GetAtt AssestsS3Bucket.Arn
+        - Sid: AllowSSLRequestsOnly
+          Effect: Deny
+          Principal: "*"
+          Action: s3:*
+          Resource:
+          - !Join ['', [!GetAtt AssestsS3Bucket.Arn, '/*']]
+          - !GetAtt AssestsS3Bucket.Arn
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+    DependsOn: AssestsOAC
+  
+  universalResponseHeadersPolicy:
+    Type: "AWS::CloudFront::ResponseHeadersPolicy"
+    Properties:
+      ResponseHeadersPolicyConfig: 
+        Comment: "universal custom security headers"
+        CustomHeadersConfig: 
+          Items: 
+          - 
+            Header: "Expect-CT"
+            Value: "enforce, max-age=3600"
+            Override: false
+          - 
+            Header: "Cross-Origin-Resource-Policy"
+            Value: "same-origin"
+            Override: false
+        Name: !Sub "universal-security-headers-${Environment}"
+        SecurityHeadersConfig: 
+          XSSProtection: 
+            Override: false
+            Protection: true
+            ModeBlock: true
+          FrameOptions: 
+            Override: false
+            FrameOption: "DENY"
+          ReferrerPolicy: 
+            Override: false
+            ReferrerPolicy: "strict-origin-when-cross-origin"
+          ContentSecurityPolicy: 
+            Override: false
+            ContentSecurityPolicy: "default-src 'self'  *.neptunenavigate.com;script-src 'self' *.cloudflare.com https://www.googletagmanager.com *.gstatic.com 'unsafe-inline' 'unsafe-eval';style-src 'self' *.cloudflare.com *.neptunenavigate.com 'unsafe-inline' *.gstatic.com;img-src 'self' *.neptunenavigate.com data: blob:;font-src 'self' data: *.gstatic.com;connect-src 'self' https://hubspot-forms-static-embed.s3.amazonaws.com *.hsforms.com *.neptunenavigate.com;media-src 'self' data:;frame-src 'self' *.typeform.com *.google.com *.youtube.com *.vimeo.com *.neptunenavigate.com *.kaltura.com blob: data:;object-src *.neptunenavigate.com;base-uri 'self' *.neptunenavigate.com;form-action 'self' *.neptunenavigate.com;child-src *.neptunenavigate.com;frame-ancestors 'self';upgrade-insecure-requests"
+          ContentTypeOptions: 
+            Override: false
+          StrictTransportSecurity: 
+            Override: false
+            IncludeSubdomains: true
+            Preload: true
+            AccessControlMaxAgeSec: 63072000
+  
+  #Custom_resource_lambda_fuction_has_to_be_added_manually&lambda_function_name_should_be_same_in_all_account
+  UIS3BucketDeletion:
+    Type: Custom::UIS3BucketDeletion
+    Properties:
+      bucket_name: !Ref UIS3Bucket
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:S3bucketDelete"
+  
+  #Custom_resource_lambda_fuction_has_to_be_added_manually&lambda_function_name_should_be_same_in_all_account
+  AssestsS3BucketDeletion:
+    Type: Custom::AssestsS3BucketDeletion
+    Properties:
+      bucket_name: !Ref AssestsS3Bucket
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:S3bucketDelete"
+
+Outputs:
+  UICDNURL:
+    Value: !GetAtt UICloudFrontDistribution.DomainName
+  UIURL:
+    Value: !GetAtt UIS3Bucket.DomainName
+  UICDNID:
+    Value: !GetAtt UICloudFrontDistribution.Id
+    Export:
+      Name: !Sub UICloudfrontID-${Environment}
+  UIBucketArn:
+    Value: !GetAtt UIS3Bucket.Arn
+    Export:
+      Name: !Sub "${Environment}-ui-bucket-Arn"
+  AssetsBucketArn:
+    Value: !GetAtt AssestsS3Bucket.Arn
+    Export:
+      Name: !Sub "${Environment}-assets-bucket-Arn"
+  UIBucketName:
+    Value: !Ref UIS3Bucket
+    Export:
+      Name: !Sub "${Environment}-ui-bucket"
+  AssetsBucketName:
+    Value: !Ref AssestsS3Bucket
+    Export:
+      Name: !Sub "${Environment}-assets-bucket"

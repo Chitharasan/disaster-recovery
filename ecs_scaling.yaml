@@ -1,0 +1,210 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "ECS scaling"
+Resources:
+  LambdaFunction:
+    Type: "AWS::Lambda::Function"
+    Properties:
+      Description: "This fucntion will scale up & scale down resources"
+      Environment: 
+        Variables: 
+          ecs_cluster_name: "universal-api-prod"
+          ecs_service_name: "universal-api-prod"
+      FunctionName: "universal_ecs_scaling"
+      Handler: "index.lambda_handler"
+      Architectures: 
+      - "x86_64"
+      Code: 
+        ZipFile: |
+          import boto3
+          import json
+          import os
+          import http.client
+          def lambda_handler(event, context):
+              print(event)
+              ecs = boto3.client('ecs')
+              auto_scaling = boto3.client('application-autoscaling')
+              #ecs_parameters:
+              cluster_name = os.environ['ecs_cluster_name']
+              service_name = os.environ['ecs_service_name']
+              try:
+                  if event['action'] == 'ecs_scale_up':
+                      ecs_scale_up(cluster_name,service_name,ecs,auto_scaling)
+                      msg = "ECS scale up event completed"
+                  elif event['action'] == 'ecs_scale_down':
+                      ecs_scale_down(cluster_name,service_name,ecs,auto_scaling)
+                      msg = "ECS scale down event completed"
+                  else:
+                      print("No matching event")
+              except Exception as e:
+                      print(e)
+          def ecs_scale_up(cluster_name,service_name,ecs,auto_scaling):
+              desired_count = 4
+              min_capacity = 4
+              max_capacity = 15
+              ecs_resp = ecs.update_service(
+                  cluster=cluster_name,
+                  service=service_name,
+                  desiredCount=desired_count
+              )
+              print(f"universal api ecs task count increased to: {ecs_resp['service']['desiredCount']}")
+              cl_scaling_resp = auto_scaling.register_scalable_target(
+              ServiceNamespace='ecs',
+              ResourceId=f'service/{cluster_name}/{service_name}',
+              ScalableDimension='ecs:service:DesiredCount',
+              MinCapacity=min_capacity,
+              MaxCapacity=max_capacity
+              )
+          def ecs_scale_down(cluster_name,service_name,ecs,auto_scaling):
+              # Update the service with the new desired count
+              desired_count = 2
+              min_capacity = 2
+              max_capacity = 15
+              ecs_resp = ecs.update_service(
+                  cluster=cluster_name,
+                  service=service_name,
+                  desiredCount=desired_count
+              )
+              print(f"universal api ecs task count reduced to: {ecs_resp['service']['desiredCount']}")
+              scaling_resp = auto_scaling.register_scalable_target(
+              ServiceNamespace='ecs',
+              ResourceId=f'service/{cluster_name}/{service_name}',
+              ScalableDimension='ecs:service:DesiredCount',
+              MinCapacity=min_capacity,
+              MaxCapacity=max_capacity
+              )
+      MemorySize: 128
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: "python3.12"
+      Timeout: 300
+      TracingConfig: 
+        Mode: "PassThrough"
+      EphemeralStorage: 
+        Size: 512
+
+  ScaleDownScheduler:
+    Type: "AWS::Scheduler::Schedule"
+    Properties:
+      Name: "universal_api_prod_ecs_task_scale_down"
+      Description: "universal_api_prod_ecs_task_scale_down"
+      State: "ENABLED"
+      GroupName: "default"
+      ScheduleExpression: "cron(30 5 ? * * *)"
+      ScheduleExpressionTimezone: "Asia/Kolkata"
+      FlexibleTimeWindow: 
+        Mode: "OFF"
+      Target: 
+        Arn: !GetAtt LambdaFunction.Arn
+        Input: "{\"action\":\"ecs_scale_down\"}"
+        RetryPolicy: 
+          MaximumEventAgeInSeconds: 86400
+          MaximumRetryAttempts: 185
+        RoleArn: !GetAtt ScaleDownSchedulerIAMRole.Arn
+
+  ScaleUpScheduler:
+    Type: "AWS::Scheduler::Schedule"
+    Properties:
+      Name: "universal_api_prod_ecs_task_scale_up"
+      Description: "universal_api_prod_ecs_task_scale_up"
+      State: "ENABLED"
+      GroupName: "default"
+      ScheduleExpression: "cron(0 18 ? * 2-6 *)"
+      ScheduleExpressionTimezone: "Asia/Kolkata"
+      FlexibleTimeWindow: 
+        Mode: "OFF"
+      Target: 
+        Arn: !GetAtt LambdaFunction.Arn
+        Input: "{\"action\":\"ecs_scale_up\"}"
+        RetryPolicy: 
+          MaximumEventAgeInSeconds: 86400
+          MaximumRetryAttempts: 185
+        RoleArn: !GetAtt ScaleUpSchedulerIAMRole.Arn
+
+  ScaleUpSchedulerIAMRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      Path: "/service-role/"
+      RoleName: "Amazon_EventBridge_Scheduler_LAMBDA_ScaleUp"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: scheduler.amazonaws.com
+          Action: sts:AssumeRole
+          Condition:
+            StringEquals:
+              aws:SourceAccount: !Sub ${AWS::AccountId}
+      MaxSessionDuration: 3600
+      Policies:
+      - PolicyName: "ScaleUpSchedulerPolicy"
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - lambda:InvokeFunction
+            Resource:
+            - !Sub "${LambdaFunction.Arn}:*"
+            - !GetAtt LambdaFunction.Arn
+
+  ScaleDownSchedulerIAMRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      Path: "/service-role/"
+      RoleName: "Amazon_EventBridge_Scheduler_LAMBDA_ScaleDown"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: scheduler.amazonaws.com
+          Action: sts:AssumeRole
+          Condition:
+            StringEquals:
+              aws:SourceAccount: !Sub ${AWS::AccountId}
+      MaxSessionDuration: 3600
+      Policies:
+      - PolicyName: "ScaleDownSchedulerPolicy"
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - lambda:InvokeFunction
+            Resource:
+            - !Sub "${LambdaFunction.Arn}:*"
+            - !GetAtt LambdaFunction.Arn
+
+
+  LambdaExecutionRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      Path: "/service-role/"
+      RoleName: "universal_ecs_scaling_lambda_role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      MaxSessionDuration: 3600
+      ManagedPolicyArns: 
+      - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: "ScaleDownSchedulerPolicy"
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: ecsUpdatedService
+            Effect: Allow
+            Action: ecs:UpdateService
+            Resource:
+            - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:service/universal-api-prod/universal-api-prod
+          - Sid: ApplicationAutoscaling
+            Effect: Allow
+            Action: application-autoscaling:RegisterScalableTarget
+            Resource: "*"
+
+
+

@@ -1,0 +1,1343 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "lambda-pipelines"
+Parameters:
+  ProjectName:
+    Type: String
+  Environment:
+    Type: String
+  CodeStarConnectionID:
+    Type: String
+  RDSSecretVersionId:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [ !Ref Environment, dev ]
+  StageEnv: !Equals [ !Ref Environment, stage ]
+  ProdEnv: !Equals [ !Ref Environment, prod ]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  #EtlPipeline
+  UniversalEtlPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-etl2-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-etl2"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"universal-etl2-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changesset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-etl2-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration:
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changesset"
+            StackName: !Sub "${ProjectName}-etl2-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #CertificatesPipeline
+  UniversalCertificatesPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-certificate-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-rds-certificate"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-rds-certificate-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-certificates-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-certificates-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #CanvasPipeline
+  UniversalCanvasPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-canvas-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      - 
+        Name: "Source"
+        Actions:
+        - 
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-canvas"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-canvas-${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-canvas-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-canvas-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+  
+  #InfiniteCampusPipeline
+  UniversalInfiniteCampusPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-infinite-campus-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      - 
+        Name: "Source"
+        Actions:
+        - 
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-infinite-campus"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-infinite-campus-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-infinite-campus-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-infinite-campus-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+   
+  #OldBulkhandler Pipeline
+  UniversalOldBulkHandlerPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-old-bulk-etl-handler-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      - 
+        Name: "Source"
+        Actions:
+        - 
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-old-bulk-etl-lambda"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-old-bulk-etl-lambda\",\"type\":\"PLAINTEXT\"},{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-old-bulk-etl-lambda-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-old-bulk-etl-lambda-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #OneRosterPipeline
+  UniversalOnerosterPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-oneroster-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      - 
+        Name: "Source"
+        Actions:
+        - 
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/oneroster"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-oneroster-${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-oneroster-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId:
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-oneroster-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #s3scormhandler
+  UniversalS3ScormPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-s3-scorm-package-handler-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-s3-scorm-package"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-s3-scorm-package-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-s3-scorm-package-handler-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-s3-scorm-package-handler-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+  
+  #S3TransformPipeline
+  UniversalS3TransformPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-s3-transform-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-s3-transform"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-s3-transform-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-s3-transform-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-s3-transform-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+  
+  #S3ConsumerPipeline
+  UniversalS3ConsumerPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-s3-consumer-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-s3-consumer"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-s3-consumer-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-s3-consumer-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-s3-consumer-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+  
+  #RemoveExpiredRequestedCoursesPipeline
+  UniversalRemoveExpiredRequestedCoursesPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-remove-expired-requested-courses-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-remove-expired-requested-courses"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-remove-expired-requested-courses-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-remove-expired-requested-courses-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-remove-expired-requested-courses-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #S3ImageThumbnailPipeline
+  UniversalS3ImageThumbnailPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-s3-image-thumbnail-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-s3-image-thumbnail-handler"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-s3-image-thumbnail-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-s3-image-thumbnail-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-s3-image-thumbnail-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+
+  #DeactivateOrganizationLambdaPipeline
+  UniversalDeactivateOrganizationLambdaPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-deactivate-organization-lambda-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages: 
+      - 
+        Name: "Source"
+        Actions: 
+        - 
+          Name: "Source"
+          ActionTypeId: 
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration: 
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-deactivate-organization-lambda"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions:
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-deactivate-organization-lambda-${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-deactivate-organization-lambda-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-deactivate-organization-lambda-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2
+  
+  UniversalExportHandlerPipeline:
+    Type: "AWS::CodePipeline::Pipeline"
+    Properties:
+      Name: !Sub "${ProjectName}-export-handler-${Environment}"
+      PipelineType: V2
+      RoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-CodepipelineServiceRole"
+      ArtifactStore: 
+        Location: !Sub "codepipeline-${AWS::Region}-artifacts-${AWS::AccountId}"
+        Type: "S3"
+      Stages:
+      - 
+        Name: "Source"
+        Actions:
+        - 
+          Name: "Source"
+          ActionTypeId:
+            Category: "Source"
+            Owner: "AWS"
+            Provider: "CodeStarSourceConnection"
+            Version: "1"
+          Configuration:
+            # BranchName: !Sub "release/${Environment}"
+            BranchName: "AWS-85-disaster-recovery"
+            ConnectionArn: !Sub arn:aws:codeconnections:us-east-1:${AWS::AccountId}:connection/${CodeStarConnectionID}
+            DetectChanges: "true"
+            FullRepositoryId: !Sub "neptunekf/${ProjectName}-export-handler"
+            OutputArtifactFormat: "CODE_ZIP"
+          OutputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "SourceVariables"
+          RunOrder: 1
+      - 
+        Name: "Build"
+        Actions: 
+        - 
+          Name: "Build"
+          ActionTypeId: 
+            Category: "Build"
+            Owner: "AWS"
+            Provider: "CodeBuild"
+            Version: "1"
+          Configuration: 
+            EnvironmentVariables: !Sub "[{\"name\":\"S3_PREFIX_BUILD\",\"value\":\"${ProjectName}-export-handler-${Environment}\",\"type\":\"PLAINTEXT\"},{\"name\":\"Env\",\"value\":\"${Environment}\",\"type\":\"PLAINTEXT\"}]"
+            ProjectName: !ImportValue 
+              Fn::Sub: "${ProjectName}-CodeBuildProjectArn"
+          InputArtifacts: 
+          - 
+            Name: "SourceArtifact"
+          OutputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "BuildVariables"
+          RunOrder: 1
+      - 
+        Name: "Deploy"
+        Actions: 
+        - 
+          Name: "createReplaceChangeSet"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_REPLACE"
+            Capabilities: "CAPABILITY_IAM,CAPABILITY_NAMED_IAM"
+            ChangeSetName: "pipeline-changeset"
+            ParameterOverrides: !Sub |
+              { 
+                "ProjectName": "${ProjectName}",
+                "StageName": "${Environment}",
+                "RDSSecretVersionId": "${RDSSecretVersionId}"
+              }
+            RoleArn: !ImportValue 
+              Fn::Sub: "${ProjectName}-CloudformationRoleArn"
+            StackName: !Sub "${ProjectName}-export-handler-${Environment}"
+            TemplatePath: "BuildArtifact::template-export.yml"
+          InputArtifacts: 
+          - 
+            Name: "BuildArtifact"
+          Region: !Ref AWS::Region
+          Namespace: "DeployVariables"
+          RunOrder: 1
+        - 
+          Name: "ExecuteChangeset"
+          ActionTypeId: 
+            Category: "Deploy"
+            Owner: "AWS"
+            Provider: "CloudFormation"
+            Version: "1"
+          Configuration: 
+            ActionMode: "CHANGE_SET_EXECUTE"
+            ChangeSetName: "pipeline-changeset"
+            StackName: !Sub "${ProjectName}-export-handler-${Environment}"
+          Region: !Ref AWS::Region
+          RunOrder: 2

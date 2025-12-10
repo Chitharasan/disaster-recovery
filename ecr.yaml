@@ -1,0 +1,253 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ecs-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDev: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  PythonRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: "python"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+    Condition: ProdAndDev
+  
+  UniversalNodeRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: "node"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+    Condition: ProdAndDev
+
+  APIbaseImage:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-api-base"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+    Condition: ProdAndDev
+  
+  #ECR_repository:
+  APIRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-api-${Environment}"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+
+  EtlRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-etl-task-${Environment}"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+  
+  ExportsRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-exports-${Environment}"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+  
+  OldBulkEtlRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-old-bulk-etl-${Environment}"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+  
+  UniversalExportsNodeRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-exports-node-${Environment}"
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+            {
+                "rulePriority": 1,
+                "description": "This Rule will delete images except the latest 10-count",
+                "selection": {
+                    "tagStatus": "any",
+                    "countType": "imageCountMoreThan",
+                    "countNumber": 10
+                },
+                "action": {
+                    "type": "expire"
+                }
+              }
+            ]
+          }
+        RegistryId: !Ref AWS::AccountId
+
+
+  #Custom_resource_lambda_fuction_has_to_be_added_manually&lambda_function_name_should_be_same_in_all_account
+  APIRepositoryRepoDelete:
+    Type: Custom::APIRepositoryRepoDelete
+    Properties:
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ECRRepoDelete"
+      EnvironmentType: !Sub ${Environment}
+      ProjectName: !Sub ${ProjectName}
+      repositoryName: !Ref APIRepository
+  
+  EtlRepositoryRepoDelete:
+    Type: Custom::EtlRepositoryRepoDelete
+    Properties:
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ECRRepoDelete"
+      EnvironmentType: !Sub ${Environment}
+      ProjectName: !Sub ${ProjectName}
+      repositoryName: !Ref EtlRepository
+  
+  ExportsRepositoryRepoDelete:
+    Type: Custom::ExportsRepositoryRepoDelete
+    Properties:
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ECRRepoDelete"
+      EnvironmentType: !Sub ${Environment}
+      ProjectName: !Sub ${ProjectName}
+      repositoryName: !Ref ExportsRepository
+  
+  OldBulkEtlRepositoryRepoDelete:
+    Type: Custom::OldBulkEtlRepositoryRepoDelete
+    Properties:
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ECRRepoDelete"
+      EnvironmentType: !Sub ${Environment}
+      ProjectName: !Sub ${ProjectName}
+      repositoryName: !Ref OldBulkEtlRepository
+
+  UniversalExportsNodeRepositoryRepoDelete:
+    Type: Custom::UniversalExportsNodeRepositoryRepoDelete
+    Properties:
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ECRRepoDelete"
+      EnvironmentType: !Sub ${Environment}
+      ProjectName: !Sub ${ProjectName}
+      repositoryName: !Ref UniversalExportsNodeRepository

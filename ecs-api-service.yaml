@@ -1,0 +1,296 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ecs-api-service-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+  DesireCount:
+    Type: Number
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  #IAM_Roles:  
+  ApiEcsTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-api-${Environment}-ecs-task"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: ecs-tasks.amazonaws.com
+          Action: sts:AssumeRole
+      Path: "/"
+      Policies:
+      - PolicyName: ssm_session_manager
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: 
+            - ssmmessages:CreateControlChannel
+            - ssmmessages:CreateDataChannel
+            - ssmmessages:OpenControlChannel
+            - ssmmessages:OpenDataChannel
+            Resource: "*"
+      - PolicyName: ssm_send_session_manager
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: 
+            - ssm:SendCommand
+            Resource: 
+            - !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            - !Sub "arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript"
+      - PolicyName: lambda_limit_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - lambda:InvokeFunction
+            - lambda:InvokeAsync
+            Resource: 
+            - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${ProjectName}-oneroster-${Environment}"
+            - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${ProjectName}-canvas-${Environment}-generate-course-in-canvas"
+            - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${ProjectName}-canvas-${Environment}-unlink-course-in-canvas"
+            - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${ProjectName}-canvas-${Environment}-generate-oneroster"
+            - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${ProjectName}-infinite-campus-${Environment}-generate-oneroster"
+      - PolicyName: s3_limit_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: 
+            - s3:GetObjectVersion
+            - s3:PutObject
+            - s3:GetObjectAcl
+            - s3:GetObject
+            - s3:DeleteObject
+            - s3:PutObjectAcl
+            Resource: 
+            - !Sub "arn:aws:s3:::${Environment}.assets.${ProjectName}-${AWS::Region}-${AWS::AccountId}/*"
+            - !Sub "arn:aws:s3:::${ProjectName}-etl2-${Environment}-${AWS::Region}-${AWS::AccountId}/*"
+            - !Sub "arn:aws:s3:::${ProjectName}-${Environment}-etl-file-${AWS::Region}/*"
+            - !Sub "arn:aws:s3:::${Environment}.${ProjectName}ui-${AWS::Region}-${AWS::AccountId}/*"
+      - PolicyName: ses_limit_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Action:
+            - ses:SendEmail
+            - ses:SendRawEmail
+            Resource:
+            - !Sub "arn:aws:ses:*:${AWS::AccountId}:configuration-set/*"
+            - !Sub "arn:aws:ses:*:${AWS::AccountId}:identity/*"
+            Effect: Allow
+ 
+  #SecurityGroups:
+  ApiEcsTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      GroupName: !Sub "${ProjectName}-api-${Environment}-ecs-task-sg"
+      GroupDescription: !Sub "${ProjectName}-api-${Environment}-ecs-task-sg"
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 80
+        ToPort: 80
+        SourceSecurityGroupId: !ImportValue
+          Fn::Sub: "${ProjectName}-alb-sg"
+        Description: "allow access request from alb"
+      Tags:
+      - Key: Name
+        Value: !Sub "${ProjectName}-api-${Environment}-ecs-task-sg"
+
+  #LogGroups:
+  UniversalEcsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-api-${Environment}
+      RetentionInDays: 60
+
+  UniversalECSService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub "${ProjectName}-api-${Environment}"
+      Cluster: !ImportValue 
+        Fn::Sub: ${ProjectName}-api-${Environment}-ecscluster
+      DeploymentController:
+        Type: ECS
+      DesiredCount: !Ref DesireCount
+      CapacityProviderStrategy:
+      - Base: 0
+        CapacityProvider: !If [ProdEnv, FARGATE, FARGATE_SPOT]
+        Weight: 1
+      LoadBalancers:
+       - ContainerName: !Sub "${ProjectName}-api"
+         ContainerPort: 80
+         TargetGroupArn: !If
+          - ProdAndDevAndDr
+          - !ImportValue 
+              Fn::Sub: "${ProjectName}-tg"
+          - !ImportValue
+              Fn::Sub: "${ProjectName}-tg-${Environment}"
+      TaskDefinition: !Ref UniversalECSTaskDefinition
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: false
+          Rollback: false
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups:
+            - !Ref ApiEcsTaskSecurityGroup
+          Subnets: !Split [",", !ImportValue { "Fn::Sub": "${ProjectName}-privatesubnets" }]
+      HealthCheckGracePeriodSeconds: 300
+      SchedulingStrategy: "REPLICA"
+      Tags:
+      - !If 
+        - ProdEnv
+        - Key: "site24monitoring"
+          Value: true
+        - !Ref "AWS::NoValue"
+      - Key: "Account"
+        Value: "Navigate"
+      - Key: "Project"
+        Value: "Universal"
+         
+
+  UniversalECSTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    UpdateReplacePolicy: Retain
+    Properties:
+      Family: !Sub ${ProjectName}-api-${Environment}
+      Cpu: !If [ProdEnv, "4096", "1024"]
+      Memory: !If [ProdEnv, "16384", "2048"]
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: "${ProjectName}-ecstaskexecution-role"
+      TaskRoleArn: !Ref ApiEcsTaskRole
+      ContainerDefinitions:
+      - Name: !Sub "${ProjectName}-api"
+        Image: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-api-${Environment}:latest"
+        PortMappings:
+        - ContainerPort: 80
+          Protocol: tcp
+          AppProtocol: http
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Ref UniversalEcsLogGroup
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: ecs
+  
+  ScaleDownAlarm:
+    Type: "AWS::CloudWatch::Alarm"
+    Condition: ProdEnv
+    Properties:
+      AlarmName: !Sub "${ProjectName}-api-${Environment}-scaledown-alarm"
+      ActionsEnabled: true
+      AlarmActions:
+        - !Ref APIScaleDownPolicy
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Average"
+      Dimensions:
+        -
+          Name: "ClusterName"
+          Value: !Sub "${ProjectName}-api-${Environment}"
+        -
+          Name: "ServiceName"
+          Value: !GetAtt UniversalECSService.Name
+      Period: 60
+      Unit: "Percent"
+      EvaluationPeriods: 15
+      DatapointsToAlarm: 15
+      Threshold: 25
+      ComparisonOperator: "LessThanOrEqualToThreshold"
+  
+  ScaleUpAlarm:
+    Type: "AWS::CloudWatch::Alarm"
+    Condition: ProdEnv
+    Properties:
+      AlarmName: !Sub "${ProjectName}-api-${Environment}-scaleup-alarm"
+      ActionsEnabled: true
+      AlarmActions:
+        - !Ref APIScaleUpPolicy
+      MetricName: "CPUUtilization"
+      Namespace: "AWS/ECS"
+      Statistic: "Average"
+      Dimensions:
+        -
+          Name: "ClusterName"
+          Value: !Sub "${ProjectName}-api-${Environment}"
+        -
+          Name: "ServiceName"
+          Value: !GetAtt UniversalECSService.Name
+      Period: 60
+      Unit: "Percent"
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 40
+      ComparisonOperator: "GreaterThanOrEqualToThreshold"
+  
+  ApplicationAutoScalingScalableTarget:
+    Type: "AWS::ApplicationAutoScaling::ScalableTarget"
+    Condition: ProdEnv
+    Properties:
+      MaxCapacity: 15
+      MinCapacity: 6
+      ResourceId: !Join
+        - '/'
+        - - service
+          - !Sub "${ProjectName}-api-${Environment}"
+          - !GetAtt UniversalECSService.Name
+      #This RoleARN cannot be create by template need to be create manually
+      RoleARN: !Sub "arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService"
+      ScalableDimension: "ecs:service:DesiredCount"
+      ServiceNamespace: "ecs"
+  
+  APIScaleUpPolicy:
+    Type: "AWS::ApplicationAutoScaling::ScalingPolicy"
+    Condition: ProdEnv
+    Properties:
+      PolicyName: !Sub "${ProjectName}-api-${Environment}-scaleup-policy"
+      PolicyType: "StepScaling"
+      ScalingTargetId: !Ref ApplicationAutoScalingScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: "ChangeInCapacity"
+        Cooldown: 60
+        MetricAggregationType: "Average"
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+  
+  APIScaleDownPolicy:
+    Type: "AWS::ApplicationAutoScaling::ScalingPolicy"
+    Condition: ProdEnv
+    Properties:
+      PolicyName: !Sub "${ProjectName}-api-${Environment}-scaledown-policy"
+      PolicyType: "StepScaling"
+      ScalingTargetId: !Ref ApplicationAutoScalingScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: "ChangeInCapacity"
+        Cooldown: 120
+        MetricAggregationType: "Average"
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: -1

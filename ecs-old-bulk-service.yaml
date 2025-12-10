@@ -1,0 +1,138 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ecs-old-bulk-service-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:      
+  #OldBulkServiceECSTask:
+  UniversalOldBulkServiceECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-old-bulk-etl-${Environment}-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: ecs-tasks.amazonaws.com
+          Action: sts:AssumeRole
+      Path: "/"
+      Policies:
+      - PolicyName: !Sub S3_${ProjectName}_${Environment}_etl_file_limited_access
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: 
+            - s3:GetObject
+            - s3:PutObject
+            - s3:ListBucket
+            Resource: 
+            - !Sub "arn:aws:s3:::${ProjectName}-${Environment}-etl-file-${AWS::Region}/*"
+            - !Sub "arn:aws:s3:::${ProjectName}-${Environment}-etl-file-${AWS::Region}"
+      - PolicyName: ssm_session_manager
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: 
+            - ssmmessages:CreateControlChannel
+            - ssmmessages:CreateDataChannel
+            - ssmmessages:OpenControlChannel
+            - ssmmessages:OpenDataChannel
+            Resource: "*"
+  
+  #SecurityGroups:  
+  UniversalOldBulkServiceECSTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      GroupName: !Sub "${ProjectName}-old-bulk-etl-${Environment}-ecs-task-sg"
+      GroupDescription: !Sub "${ProjectName}-old-bulk-etl-${Environment}-ecs-task-sg"
+      SecurityGroupEgress:
+      - IpProtocol: -1
+        FromPort: -1
+        ToPort: -1
+        CidrIp: 0.0.0.0/0
+      Tags:
+      - Key: Name
+        Value: !Sub "${ProjectName}-old-bulk-etl-${Environment}-ecs-task-sg"
+
+  #LogGroups:  
+  UniversalOldBulkServiceEcsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-old-bulk-etl-${Environment}
+      RetentionInDays: 60
+  
+  # #ECS background jobs ecs services
+  # UniversalOldBulkServiceECSService:
+  #   Type: AWS::ECS::Service
+  #   Properties:
+  #     ServiceName: !Sub "${ProjectName}-old-bulk-etl-${Environment}"
+  #     Cluster: !ImportValue 
+  #       Fn::Sub: "${ProjectName}-background-jobs-${Environment}-ecscluster"
+  #     DeploymentController:
+  #       Type: ECS
+  #     DesiredCount: 0
+  #     CapacityProviderStrategy:
+  #     - Base: 0
+  #       CapacityProvider: !If [ProdEnv, FARGATE, FARGATE_SPOT]
+  #       Weight: 1
+  #     TaskDefinition: !Ref UniversalOldBulkServiceECSTaskDefinition
+  #     DeploymentConfiguration:
+  #       MaximumPercent: 200
+  #       MinimumHealthyPercent: 100
+  #       DeploymentCircuitBreaker:
+  #         Enable: false
+  #         Rollback: false
+  #     NetworkConfiguration:
+  #       AwsvpcConfiguration:
+  #         AssignPublicIp: DISABLED
+  #         SecurityGroups:
+  #           - !Ref UniversalOldBulkServiceECSTaskSecurityGroup
+  #         Subnets: !Split [",", !ImportValue { "Fn::Sub": "${ProjectName}-privatesubnets" }]
+  #     SchedulingStrategy: "REPLICA"
+  
+  UniversalOldBulkServiceECSTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    UpdateReplacePolicy: Retain
+    Properties:
+      Family: !Sub "${ProjectName}-old-bulk-etl-${Environment}"
+      Cpu: "1024"
+      Memory: "2048"
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !ImportValue 
+        Fn::Sub: "${ProjectName}-ecstaskexecution-role"
+      TaskRoleArn: !Ref UniversalOldBulkServiceECSTaskRole
+      ContainerDefinitions:
+      - Name: !Sub "${ProjectName}-old-bulk-etl"
+        Image: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-old-bulk-etl-${Environment}:latest"
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Ref UniversalOldBulkServiceEcsLogGroup
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: ecs
+
+Outputs:
+  UniversalOldBulkServiceECSTaskSecurityGroup:
+    Value: !Ref UniversalOldBulkServiceECSTaskSecurityGroup
+    Export:
+      Name: !Sub "${ProjectName}-old-bulk-etl-${Environment}-ecs-task-sg"

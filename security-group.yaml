@@ -1,0 +1,32 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: sftp-server-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+ 
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  EC2SecurityGroup:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-lambda-${Environment}-sg-${AWS::Region}"
+      GroupName: !Sub "${ProjectName}-lambda-${Environment}-sg-${AWS::Region}"
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      Tags:
+      - Key: Name
+        Value: !Sub "${ProjectName}-lambda-${Environment}-sg-${AWS::Region}"
+
+Outputs:
+  LambdaSecurityGroup:
+    Value: !Ref EC2SecurityGroup
+    Export:
+      Name: !Sub "${ProjectName}-lambda-${Environment}-sg"

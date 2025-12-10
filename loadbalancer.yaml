@@ -1,0 +1,200 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: loadbalancer-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+  SSLCertificateID:
+    Type: String
+  ALBServiceAccountId:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  ALBAccessLogS3Bucket:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      BucketName: !Sub "${ProjectName}-alb-logs-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        -
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+          BucketKeyEnabled: true
+      OwnershipControls:
+        Rules:
+        -
+          ObjectOwnership: "BucketOwnerEnforced"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+    Condition: ProdAndDevAndDr
+
+  ALBAccessLogS3BucketPolicy:
+    Type: "AWS::S3::BucketPolicy"
+    Properties:
+      Bucket: !Ref ALBAccessLogS3Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+        - Sid: "AWSELBLogDeliveryWrite"
+          Effect: "Allow"
+          Principal: 
+            AWS: !Sub "arn:aws:iam::${ALBServiceAccountId}:root"
+          Action: "s3:PutObject"
+          Resource: !Sub "arn:aws:s3:::${ProjectName}-alb-logs-${AWS::Region}-${Environment}/AWSLogs/${AWS::AccountId}/*"
+        - Sid: AllowSSLRequestsOnly
+          Effect: Deny
+          Principal: "*"
+          Action: s3:*
+          Resource:
+          - !Join ['', [!GetAtt ALBAccessLogS3Bucket.Arn, '/*']]
+          - !GetAtt ALBAccessLogS3Bucket.Arn
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+    Condition: ProdAndDevAndDr
+  
+  LoadbalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "${ProjectName}-alb-sg"
+      GroupDescription: !Sub "${ProjectName}-alb-sg"
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: "allow HTTP request globally"
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: "allow HTTPS request globally"
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-alb-sg"
+    Condition: ProdAndDevAndDr
+  
+  Loadbalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !If [ProdEnv,!Sub "${ProjectName}-alb-${Environment}", !Sub "${ProjectName}-alb"]
+      Subnets: !Split [",", !ImportValue { "Fn::Sub": "${ProjectName}-publicsubnets" }]
+      LoadBalancerAttributes:
+      - Key: access_logs.s3.enabled
+        Value: true
+      - Key: access_logs.s3.bucket
+        Value: !Ref ALBAccessLogS3Bucket
+      - Key: "deletion_protection.enabled"
+        Value: "true"
+      SecurityGroups:
+        - !Ref LoadbalancerSecurityGroup
+      Type: application
+    Condition: ProdAndDevAndDr
+    DependsOn: ALBAccessLogS3BucketPolicy
+  
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${ProjectName}-api-${Environment}-tg
+      Port: 80
+      Protocol: HTTP
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      TargetType: ip
+      HealthCheckIntervalSeconds: 30
+      HealthCheckPath: /healthy
+      HealthCheckProtocol: HTTP
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 2
+      TargetGroupAttributes: 
+      - Key: deregistration_delay.timeout_seconds
+        Value: 30
+    Condition: ProdAndDevAndDr
+    
+  HTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Loadbalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+      - Type: redirect
+        RedirectConfig:
+          Host: '#{host}'
+          Path: '/#{path}'
+          Query: '#{query}'
+          Port: 443
+          Protocol: HTTPS
+          StatusCode: HTTP_301
+    Condition: ProdAndDevAndDr
+
+  HTTPSListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      Certificates:
+      - CertificateArn: !Sub "arn:aws:acm:${AWS::Region}:${AWS::AccountId}:certificate/${SSLCertificateID}"
+      LoadBalancerArn: !Ref Loadbalancer
+      Port: 443
+      Protocol: HTTPS
+      ListenerAttributes:
+        - Key: "routing.http.response.strict_transport_security.header_value"
+          Value: "max-age=63072000; includeSubDomains; preload"
+        - Key: "routing.http.response.x_content_type_options.header_value"
+          Value: "nosniff"
+        - Key: routing.http.response.x_frame_options.header_value
+          Value: DENY
+        - Key: routing.http.response.access_control_max_age.header_value
+          Value: "3600"
+        - Key: "routing.http.response.content_security_policy.header_value"
+          Value: "default-src 'self' *.neptunenavigate.com;script-src 'self' *.cloudflare.com https://www.googletagmanager.com *.gstatic.com 'unsafe-inline' 'unsafe-eval';style-src 'self' *.cloudflare.com *.neptunenavigate.com 'unsafe-inline' *.gstatic.com;img-src 'self' *.neptunenavigate.com data: blob:;font-src 'self' data: *.gstatic.com;connect-src 'self' https://hubspot-forms-static-embed.s3.amazonaws.com *.hsforms.com *.neptunenavigate.com;media-src 'self' data:;frame-src 'self' *.typeform.com *.google.com *.youtube.com *.vimeo.com *.neptunenavigate.com *.kaltura.com blob: data:;object-src *.neptunenavigate.com;base-uri 'self' *.neptunenavigate.com;form-action 'self' *.neptunenavigate.com;child-src *.neptunenavigate.com;frame-ancestors 'self';upgrade-insecure-requests"
+      DefaultActions:
+      - Type: forward
+        TargetGroupArn: !Ref TargetGroup
+    Condition: ProdAndDevAndDr
+  
+  #Custom_resource_lambda_fuction_has_to_be_added_manually&lambda_function_name_should_be_same_in_all_account
+  ALBAccessLogS3BucketDeletion:
+    Type: Custom::ALBAccessLogS3BucketDeletion
+    Properties:
+      bucket_name: !Ref ALBAccessLogS3Bucket
+      ServiceToken: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:S3bucketDelete"
+    Condition: ProdAndDevAndDr
+
+Outputs:
+  Loadbalancer:
+    Value: !GetAtt Loadbalancer.DNSName
+    Condition: ProdAndDevAndDr
+  LoadbalancerSecurityGroup:
+    Value: !Ref LoadbalancerSecurityGroup
+    Export:
+      Name: !Sub "${ProjectName}-alb-sg"
+    Condition: ProdAndDevAndDr
+  LoadbalancerArn:
+    Value: !Ref Loadbalancer
+    Export:
+      Name: !Sub "${ProjectName}-alb-arn"
+    Condition: ProdAndDevAndDr
+  HTTPSListener:
+    Value: !Ref HTTPSListener
+    Export:
+      Name: !Sub "${ProjectName}-httpslistener-arn"
+    Condition: ProdAndDevAndDr
+  TargetGroup:
+    Value: !Ref TargetGroup
+    Export:
+      Name: !Sub "${ProjectName}-tg"
+    Condition: ProdAndDevAndDr

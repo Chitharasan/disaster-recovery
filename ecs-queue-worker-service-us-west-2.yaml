@@ -1,0 +1,168 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ecs-queue-service-stack
+Parameters:
+  Environment:
+    Type: String
+  ProjectName:
+    Type: String
+
+Conditions:
+  DevEnv: !Equals [!Ref Environment, dev]
+  StageEnv: !Equals [!Ref Environment, stage]
+  ProdEnv: !Equals [!Ref Environment, prod]
+  ProdAndDevAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dev ], !Equals [ !Ref Environment, dr ]]
+  ProdAndDr: !Or [!Equals [ !Ref Environment, prod ], !Equals [ !Ref Environment, dr]]
+
+Resources:
+  #UniversalQueueWorkerECSTask
+  QueueWorkerECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-queue-worker-${Environment}-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Path: "/"
+      Policies:
+        - PolicyName: ssm_session_manager
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+        - PolicyName: ses_limit_access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource:
+                  - !Sub arn:aws:ses:*:${AWS::AccountId}:configuration-set/*
+                  - !Sub arn:aws:ses:*:${AWS::AccountId}:identity/*
+        - PolicyName: iam_limit_access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource:
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:role/${ProjectName}-exports-node-${Environment}-us-west-2"
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:role/${ProjectName}-ecs-task-execution"
+        - PolicyName: S3_limited_access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${Environment}.assets.${ProjectName}-us-east-1-${AWS::AccountId}/*"
+        - PolicyName: ecs_limited_access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ecs:RunTask
+                Resource: "*"
+
+  #SecurityGroups:
+  QueueWorkerECSTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !ImportValue
+        Fn::Sub: "${ProjectName}-vpc-id"
+      GroupName: !Sub "${ProjectName}-queue-worker-${Environment}-ecs-task-sg"
+      GroupDescription: !Sub "${ProjectName}-queue-worker-${Environment}-ecs-task-sg"
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-queue-worker-${Environment}-ecs-task-sg"
+
+  #LogGroups:
+  UniversalQueueWorkerEcsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /ecs/${ProjectName}-queue-worker-${Environment}
+      RetentionInDays: 60
+
+  #ECS queue & scheduler jobs ecs services
+  UniversalQueueWorkerECSService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub "${ProjectName}-queue-worker-${Environment}"
+      Cluster: !ImportValue
+        Fn::Sub: "${ProjectName}-background-jobs-${Environment}-ecscluster"
+      DeploymentController:
+        Type: ECS
+      DesiredCount: 1
+      CapacityProviderStrategy:
+        - Base: 0
+          CapacityProvider: !If [ProdEnv, FARGATE, FARGATE_SPOT]
+          Weight: 1
+      TaskDefinition: !Ref UniversalQueueWorkerECSTaskDefinition
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: false
+          Rollback: false
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups:
+            - !Ref QueueWorkerECSTaskSecurityGroup
+          Subnets:
+            !Split [
+              ",",
+              !ImportValue { "Fn::Sub": "${ProjectName}-privatesubnets" },
+            ]
+      SchedulingStrategy: "REPLICA"
+
+  UniversalQueueWorkerECSTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    UpdateReplacePolicy: Retain
+    Properties:
+      Family: !Sub "${ProjectName}-queue-worker-${Environment}"
+      Cpu: "1024"
+      Memory: "2048"
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/${ProjectName}-ecs-task-execution"
+      TaskRoleArn: !Ref QueueWorkerECSTaskRole
+      ContainerDefinitions:
+        - Name: !Sub "${ProjectName}-api"
+          Image: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-api-${Environment}:latest"
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref UniversalQueueWorkerEcsLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+          Command:
+            - "php"
+            - "artisan"
+            - "queue:work"
+            - "--queue=scheduled-reports,monthly-reports,medium,start-rollover,badge-certificate-zip"
+            - "--timeout=0"
+            - "--memory=4096"
